@@ -23,7 +23,7 @@ func main() {
 		log.Fatalf("failed to connect to redis: %v", err)
 	}
 
-	router := api.NewRouter(db, q)
+	router := api.NewRouter(cfg, db, q)
 
 	log.Printf("API listening on :%s", cfg.Port)
 	if err := http.ListenAndServe(":"+cfg.Port, router); err != nil {
