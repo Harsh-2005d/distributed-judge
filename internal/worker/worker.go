@@ -34,7 +34,7 @@ func (w *Worker) Run(ctx context.Context) {
 				log.Printf("queue pop error: %v", err)
 				continue
 			}
-			w.process(ctx, job)
+			go w.process(ctx, job)
 		}
 	}
 }

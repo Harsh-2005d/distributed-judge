@@ -16,19 +16,27 @@ type SubmitHandler struct {
 }
 
 type submitRequest struct {
-	Language string `json:"language"`
-	Code     string `json:"code"`
+	Language    string  `json:"language"`
+	Code        string  `json:"code"`
+	TimeLimit   float64 `json:"time_limit"`
+	MemoryLimit int     `json:"memory_limit"`
 }
 
 func (h *SubmitHandler) Submit(w http.ResponseWriter, r *http.Request) {
 	var req submitRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid request body", http.StatusBadRequest)
+
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	if req.Language == "" || req.Code == "" {
 		http.Error(w, "language and code are required", http.StatusBadRequest)
+		return
+	}
+
+	if req.TimeLimit <= 0 || req.MemoryLimit <= 0 {
+		http.Error(w, "time_limit and memory_limit are required", http.StatusBadRequest)
 		return
 	}
 
@@ -44,6 +52,8 @@ func (h *SubmitHandler) Submit(w http.ResponseWriter, r *http.Request) {
 		SubmissionID: sub.ID.String(),
 		Language:     sub.Language,
 		Code:         sub.Code,
+		TimeLimit:    req.TimeLimit,
+		MemoryLimit:  req.MemoryLimit,
 	}); err != nil {
 		http.Error(w, "failed to queue submission", http.StatusInternalServerError)
 		return

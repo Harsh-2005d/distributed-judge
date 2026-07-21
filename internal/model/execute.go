@@ -17,9 +17,11 @@ type ExecuteResponse struct {
 }
 
 type Job struct {
-	SubmissionID string `json:"submission_id"`
-	Language     string `json:"language"`
-	Code         string `json:"code"`
+	SubmissionID string  `json:"submission_id"`
+	Language     string  `json:"language"`
+	Code         string  `json:"code"`
+	TimeLimit    float64 `json:"time_limit"`
+	MemoryLimit  int     `json:"memory_limit"`
 }
 
 type Submission struct {
