@@ -2,12 +2,27 @@ package executor
 
 import "fmt"
 
-// supported language
 var registry = map[string]Executor{
-	"python": NewPythonExecutor(),
+	"python": NewGenericExecutor(Language{
+		Name:       "python",
+		CompileCmd: nil,
+		RunCmd:     []string{"/usr/bin/python3", "main.py"},
+		SourceFile: "main.py",
+	}),
+	"cpp": NewGenericExecutor(Language{
+		Name:       "cpp",
+		CompileCmd: []string{"g++", "-O2", "-o", "main", "main.cpp"},
+		RunCmd:     []string{"./main"},
+		SourceFile: "main.cpp",
+	}),
+	"go": NewGenericExecutor(Language{
+		Name:       "go",
+		CompileCmd: []string{"go", "build", "-o", "main", "main.go"},
+		RunCmd:     []string{"./main"},
+		SourceFile: "main.go",
+	}),
 }
 
-// verify request language and return language executor
 func Get(language string) (Executor, error) {
 	exec, ok := registry[language]
 	if !ok {

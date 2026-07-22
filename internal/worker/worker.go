@@ -58,7 +58,7 @@ func (w *Worker) process(ctx context.Context, job *model.Job) {
 		return
 	}
 
-	result, runErr := exec.Run(job.Code)
+	result, runErr := exec.Run(ctx, job)
 
 	switch {
 	case runErr == context.DeadlineExceeded:
@@ -66,7 +66,18 @@ func (w *Worker) process(ctx context.Context, job *model.Job) {
 	case result.ExitCode == 137:
 		w.store.UpdateVerdict(ctx, id, "mle", "", "memory limit exceeded")
 	case runErr != nil:
-		w.store.UpdateVerdict(ctx, id, "runtime_error", result.Stdout, result.Stderr)
+		msg := result.Stdout
+		if msg == "" {
+			msg = runErr.Error()
+		}
+
+		w.store.UpdateVerdict(
+			ctx,
+			id,
+			"runtime_error",
+			msg,
+			"",
+		)
 	default:
 		w.store.UpdateVerdict(ctx, id, "ok", result.Stdout, "")
 	}

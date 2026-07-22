@@ -9,98 +9,134 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/go-gateway/internal/model"
 )
 
-// RunInIsolate executes a command inside the isolate sandbox.
-func RunInIsolate(ctx context.Context, boxID int, cmd []string, stdin string, timeLimit time.Duration, memoryLimitKB int) (model.Result, error) {
+// RunInIsolate compiles (if needed) and runs a program inside a single isolate sandbox.
+func RunInIsolate(
+	ctx context.Context,
+	boxID int,
+	compileCmd []string,
+	runCmd []string,
+	stdin string,
+	code string,
+	codeFile string,
+	timeLimit float64,
+	memoryLimitKB int,
+) (model.Result, error) {
+
 	// Initialize sandbox
 	initCmd := exec.Command("isolate", "--cg", "-b", strconv.Itoa(boxID), "--init")
-	out, err := initCmd.Output()
+	out, err := initCmd.CombinedOutput()
 	if err != nil {
-		return model.Result{}, fmt.Errorf("isolate init failed: %w", err)
+		return model.Result{}, fmt.Errorf("isolate init failed: %w\n%s", err, out)
 	}
 	workDir := strings.TrimSpace(string(out))
 
-	defer func() {
-		exec.Command("isolate", "--cg", "-b", strconv.Itoa(boxID), "--cleanup").Run()
-	}()
+	defer exec.Command("isolate", "--cg", "-b", strconv.Itoa(boxID), "--cleanup").Run()
 
-	// Write stdin if provided
-	stdinFile := filepath.Join(workDir, "stdin.txt")
-	if stdin != "" {
-		if err := os.WriteFile(stdinFile, []byte(stdin), 0644); err != nil {
-			return model.Result{}, fmt.Errorf("failed to write stdin: %w", err)
+	boxDir := filepath.Join(workDir, "box")
+
+	// Write source code
+	if code != "" && codeFile != "" {
+		if err := os.WriteFile(filepath.Join(boxDir, codeFile), []byte(code), 0644); err != nil {
+			return model.Result{}, err
 		}
 	}
 
+	// Write stdin
+	stdinFile := filepath.Join(workDir, "stdin.txt")
+	if stdin != "" {
+		if err := os.WriteFile(stdinFile, []byte(stdin), 0644); err != nil {
+			return model.Result{}, err
+		}
+	}
+
+	// Compile
+	if len(compileCmd) > 0 {
+		args := []string{
+			"--cg",
+			"-s",
+			"-b", strconv.Itoa(boxID),
+			"--run",
+			"--",
+		}
+		args = append(args, compileCmd...)
+
+		cmd := exec.CommandContext(ctx, "isolate", args...)
+
+		var compileOut bytes.Buffer
+		cmd.Stdout = &compileOut
+		cmd.Stderr = &compileOut
+
+		if err := cmd.Run(); err != nil {
+			return model.Result{
+				Stdout:   compileOut.String(),
+				ExitCode: 1,
+			}, err
+		}
+	}
+	// Execute
+
 	metadataFile := filepath.Join(workDir, "metadata.txt")
 
-	// Prepare isolate arguments
 	args := []string{
-		"--cg", "-s",
+		"--cg",
+		"-s",
 		"-b", strconv.Itoa(boxID),
 		"-M", metadataFile,
 		"--stderr-to-stdout",
-		"-t", fmt.Sprintf("%.2f", timeLimit.Seconds()),
-		"-w", fmt.Sprintf("%.2f", (timeLimit + 2*time.Second).Seconds()),
-		"--cg-timing",
+		"-t", fmt.Sprintf("%.2f", timeLimit),
+		"-w", fmt.Sprintf("%.2f", timeLimit+2),
 		"-m", strconv.Itoa(memoryLimitKB),
 		"--run",
 		"--",
 	}
-	args = append(args, cmd...)
+	args = append(args, runCmd...)
 
-	runCmd := exec.CommandContext(ctx, "isolate", args...)
-	
+	cmd := exec.CommandContext(ctx, "isolate", args...)
+
 	if stdin != "" {
-		stdinFd, err := os.Open(stdinFile)
+		f, err := os.Open(stdinFile)
 		if err == nil {
-			runCmd.Stdin = stdinFd
-			defer stdinFd.Close()
+			defer f.Close()
+			cmd.Stdin = f
 		}
 	}
-	
+
 	var stdout bytes.Buffer
-	runCmd.Stdout = &stdout
-	// Stderr is redirected to stdout by isolate (--stderr-to-stdout)
-	
-	runErr := runCmd.Run()
-	
-	// Read metadata
+	cmd.Stdout = &stdout
+	fmt.Printf("Run: isolate %v\n", args)
+	runErr := cmd.Run()
 	metaBytes, _ := os.ReadFile(metadataFile)
 	meta := parseMetadata(string(metaBytes))
 
 	exitCode := 0
 	if meta["exitcode"] != "" {
 		exitCode, _ = strconv.Atoi(meta["exitcode"])
-	} else if exitErr, ok := runErr.(*exec.ExitError); ok {
-		exitCode = exitErr.ExitCode()
+	} else if e, ok := runErr.(*exec.ExitError); ok {
+		exitCode = e.ExitCode()
 	}
 
-	// Check time limit
 	if meta["status"] == "TO" || ctx.Err() == context.DeadlineExceeded {
 		return model.Result{ExitCode: -1}, context.DeadlineExceeded
 	}
 
-	// Check memory limit or OOM
 	if (meta["status"] == "SG" && meta["exitsig"] == "9") || meta["status"] == "XX" {
 		exitCode = 137
 	}
 
 	return model.Result{
 		Stdout:   stdout.String(),
-		Stderr:   "", // redirected to stdout
+		Stderr:   "",
 		ExitCode: exitCode,
 	}, runErr
 }
 
 func parseMetadata(data string) map[string]string {
 	meta := make(map[string]string)
-	lines := strings.Split(data, "\n")
-	for _, line := range lines {
+	for _, line := range strings.Split(data, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
