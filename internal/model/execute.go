@@ -25,14 +25,49 @@ type Job struct {
 }
 
 type Submission struct {
-	ID         uuid.UUID  `json:"id"`
-	Language   string     `json:"language"`
-	Code       string     `json:"code"`
-	Status     string     `json:"status"`
-	Output     *string    `json:"output"`
-	Error      *string    `json:"error"`
-	CreatedAt  time.Time  `json:"created_at"`
+	ID uuid.UUID `json:"id"`
+
+	UserID    uuid.UUID  `json:"user_id"`
+	ProblemID *uuid.UUID `json:"problem_id"`
+
+	Language   string `json:"language"`
+	SourceCode string `json:"source_code"`
+
+	// Execution limits
+	CPUTimeLimitMS  int  `json:"cpu_time_limit_ms"`
+	WallTimeLimitMS *int `json:"wall_time_limit_ms"`
+
+	MemoryLimitKB int  `json:"memory_limit_kb"`
+	StackLimitKB  *int `json:"stack_limit_kb"`
+
+	MaxProcesses  *int `json:"max_processes"`
+	MaxFileSizeKB *int `json:"max_file_size_kb"`
+
+	// Immutable test-case snapshot
+	TestCaseFileKey string `json:"test_case_file_key"`
+
+	// State
+	Status  string  `json:"status"`
+	Verdict *string `json:"verdict"`
+
+	// Results
+	Stdout        *string `json:"stdout"`
+	Stderr        *string `json:"stderr"`
+	CompileOutput *string `json:"compile_output"`
+
+	ExecutionTimeMS *int `json:"execution_time_ms"`
+	MemoryKB        *int `json:"memory_kb"`
+
+	ExitCode   *int `json:"exit_code"`
+	ExitSignal *int `json:"exit_signal"`
+
+	// Lifecycle
+	QueuedAt   time.Time  `json:"queued_at"`
+	StartedAt  *time.Time `json:"started_at"`
 	FinishedAt *time.Time `json:"finished_at"`
+
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type Result struct {

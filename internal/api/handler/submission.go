@@ -16,32 +16,59 @@ type SubmitHandler struct {
 }
 
 type submitRequest struct {
-	Language    string  `json:"language"`
-	Code        string  `json:"code"`
-	TimeLimit   float64 `json:"time_limit"`
-	MemoryLimit int     `json:"memory_limit"`
+	UserID          string  `json:"user_id"`
+	ProblemID       *string `json:"problem_id"`
+	Language        string  `json:"language"`
+	Code            string  `json:"code"`
+	TimeLimitMS     int     `json:"time_limit_ms"`
+	MemoryLimitKB   int     `json:"memory_limit_kb"`
+	TestCaseFileKey string  `json:"test_case_file_key"`
 }
 
 func (h *SubmitHandler) Submit(w http.ResponseWriter, r *http.Request) {
 	var req submitRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	if req.Language == "" || req.Code == "" {
-		http.Error(w, "language and code are required", http.StatusBadRequest)
+	if req.Language == "" || req.Code == "" || req.UserID == "" || req.TestCaseFileKey == "" {
+		http.Error(w, "user_id, language, code, and test_case_file_key are required", http.StatusBadRequest)
 		return
 	}
 
-	if req.TimeLimit <= 0 || req.MemoryLimit <= 0 {
-		http.Error(w, "time_limit and memory_limit are required", http.StatusBadRequest)
+	userID, err := uuid.Parse(req.UserID)
+	if err != nil {
+		http.Error(w, "invalid user_id format", http.StatusBadRequest)
 		return
 	}
 
-	// 1. Write to Postgres
-	sub, err := h.Store.CreateSubmission(r.Context(), req.Language, req.Code)
+	var problemID *uuid.UUID
+	if req.ProblemID != nil {
+		pid, err := uuid.Parse(*req.ProblemID)
+		if err != nil {
+			http.Error(w, "invalid problem_id format", http.StatusBadRequest)
+			return
+		}
+		problemID = &pid
+	}
+
+	if req.TimeLimitMS <= 0 || req.MemoryLimitKB <= 0 {
+		http.Error(w, "time_limit_ms and memory_limit_kb are required and must be positive", http.StatusBadRequest)
+		return
+	}
+
+	sub := &model.Submission{
+		UserID:          userID,
+		ProblemID:       problemID,
+		Language:        req.Language,
+		SourceCode:      req.Code,
+		CPUTimeLimitMS:  req.TimeLimitMS,
+		MemoryLimitKB:   req.MemoryLimitKB,
+		TestCaseFileKey: req.TestCaseFileKey,
+	}
+
+	sub, err = h.Store.CreateSubmission(r.Context(), sub)
 	if err != nil {
 		http.Error(w, "failed to create submission", http.StatusInternalServerError)
 		return
@@ -51,9 +78,9 @@ func (h *SubmitHandler) Submit(w http.ResponseWriter, r *http.Request) {
 	if err := h.Queue.Push(r.Context(), model.Job{
 		SubmissionID: sub.ID.String(),
 		Language:     sub.Language,
-		Code:         sub.Code,
-		TimeLimit:    req.TimeLimit,
-		MemoryLimit:  req.MemoryLimit,
+		Code:         sub.SourceCode,
+		TimeLimit:    float64(req.TimeLimitMS) / 1000.0, // Convert ms back to seconds if Job requires it
+		MemoryLimit:  req.MemoryLimitKB,
 	}); err != nil {
 		http.Error(w, "failed to queue submission", http.StatusInternalServerError)
 		return

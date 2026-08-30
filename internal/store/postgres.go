@@ -29,17 +29,13 @@ func New(connStr string) (*Store, error) {
 	return &Store{db: pool}, nil
 }
 
-func (s *Store) CreateSubmission(ctx context.Context, language, code string) (*model.Submission, error) {
-	sub := &model.Submission{}
-
+func (s *Store) CreateSubmission(ctx context.Context, sub *model.Submission) (*model.Submission, error) {
 	err := s.db.QueryRow(ctx, `
-		INSERT INTO submissions (language, code)
-		VALUES ($1, $2)
-		RETURNING id, language, code, status, output, error, created_at, finished_at
-	`, language, code).Scan(
-		&sub.ID, &sub.Language, &sub.Code,
-		&sub.Status, &sub.Output, &sub.Error,
-		&sub.CreatedAt, &sub.FinishedAt,
+		INSERT INTO submissions (user_id, problem_id, language, source_code, cpu_time_limit_ms, memory_limit_kb, test_case_file_key)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		RETURNING id, status, queued_at, created_at, updated_at
+	`, sub.UserID, sub.ProblemID, sub.Language, sub.SourceCode, sub.CPUTimeLimitMS, sub.MemoryLimitKB, sub.TestCaseFileKey).Scan(
+		&sub.ID, &sub.Status, &sub.QueuedAt, &sub.CreatedAt, &sub.UpdatedAt,
 	)
 
 	return sub, err
@@ -49,22 +45,25 @@ func (s *Store) GetSubmission(ctx context.Context, id uuid.UUID) (*model.Submiss
 	sub := &model.Submission{}
 
 	err := s.db.QueryRow(ctx, `
-		SELECT id, language, code, status, output, error, created_at, finished_at
+		SELECT id, user_id, problem_id, language, source_code, cpu_time_limit_ms, wall_time_limit_ms, memory_limit_kb, stack_limit_kb, max_processes, max_file_size_kb, test_case_file_key, status, verdict, stdout, stderr, compile_output, execution_time_ms, memory_kb, exit_code, exit_signal, queued_at, started_at, finished_at, created_at, updated_at
 		FROM submissions WHERE id = $1
 	`, id).Scan(
-		&sub.ID, &sub.Language, &sub.Code,
-		&sub.Status, &sub.Output, &sub.Error,
-		&sub.CreatedAt, &sub.FinishedAt,
+		&sub.ID, &sub.UserID, &sub.ProblemID, &sub.Language, &sub.SourceCode,
+		&sub.CPUTimeLimitMS, &sub.WallTimeLimitMS, &sub.MemoryLimitKB, &sub.StackLimitKB,
+		&sub.MaxProcesses, &sub.MaxFileSizeKB, &sub.TestCaseFileKey,
+		&sub.Status, &sub.Verdict, &sub.Stdout, &sub.Stderr, &sub.CompileOutput,
+		&sub.ExecutionTimeMS, &sub.MemoryKB, &sub.ExitCode, &sub.ExitSignal,
+		&sub.QueuedAt, &sub.StartedAt, &sub.FinishedAt, &sub.CreatedAt, &sub.UpdatedAt,
 	)
 
 	return sub, err
 }
 
-func (s *Store) UpdateVerdict(ctx context.Context, id uuid.UUID, status, output, errMsg string) error {
+func (s *Store) UpdateVerdict(ctx context.Context, id uuid.UUID, status string, verdict *string, stdout *string, stderr *string) error {
 	_, err := s.db.Exec(ctx, `
 		UPDATE submissions
-		SET status = $1, output = $2, error = $3, finished_at = NOW()
-		WHERE id = $4
-	`, status, output, errMsg, id)
+		SET status = $1, verdict = $2, stdout = $3, stderr = $4, finished_at = NOW(), updated_at = NOW()
+		WHERE id = $5
+	`, status, verdict, stdout, stderr, id)
 	return err
 }
