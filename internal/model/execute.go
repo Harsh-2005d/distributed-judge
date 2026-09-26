@@ -71,7 +71,8 @@ type Submission struct {
 }
 
 type Result struct {
-	Stdout   string
-	Stderr   string
-	ExitCode int
+	Stdout        string
+	Stderr        string
+	ExitCode      int
+	IsolateStatus string
 }

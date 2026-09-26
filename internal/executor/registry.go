@@ -9,12 +9,12 @@ var registry = map[string]Executor{
 		RunCmd:     []string{"/usr/bin/python3", "main.py"},
 		SourceFile: "main.py",
 	}),
-	// "cpp": NewGenericExecutor(Language{
-	// 	Name:       "cpp",
-	// 	CompileCmd: []string{"g++", "-O2", "-o", "main", "main.cpp"},
-	// 	RunCmd:     []string{"./main"},
-	// 	SourceFile: "main.cpp",
-	// }),
+	"cpp": NewGenericExecutor(Language{
+		Name:       "cpp",
+		CompileCmd: []string{"g++", "-O2", "-o", "main", "main.cpp"},
+		RunCmd:     []string{"./main"},
+		SourceFile: "main.cpp",
+	}),
 	// "go": NewGenericExecutor(Language{
 	// 	Name:       "go",
 	// 	CompileCmd: []string{"go", "build", "-o", "main", "main.go"},

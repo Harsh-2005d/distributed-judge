@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 
 	"github.com/go-gateway/internal/model"
@@ -70,6 +71,7 @@ func (h *SubmitHandler) Submit(w http.ResponseWriter, r *http.Request) {
 
 	sub, err = h.Store.CreateSubmission(r.Context(), sub)
 	if err != nil {
+		fmt.Println(err)
 		http.Error(w, "failed to create submission", http.StatusInternalServerError)
 		return
 	}

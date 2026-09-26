@@ -25,51 +25,31 @@ func RunInIsolate(
 	timeLimit float64,
 	memoryLimitKB int,
 ) (model.Result, error) {
-
-	// Initialize sandbox
 	initCmd := exec.Command("isolate", "--cg", "-b", strconv.Itoa(boxID), "--init")
 	out, err := initCmd.CombinedOutput()
 	if err != nil {
-		return model.Result{}, fmt.Errorf("isolate init failed: %w\n%s", err, out)
+		return model.Result{}, fmt.Errorf("%w: %s", err, out)
 	}
 	workDir := strings.TrimSpace(string(out))
-
+	fmt.Println(workDir)
 	defer exec.Command("isolate", "--cg", "-b", strconv.Itoa(boxID), "--cleanup").Run()
 
 	boxDir := filepath.Join(workDir, "box")
-
-	// Write source code
-	if code != "" && codeFile != "" {
-		if err := os.WriteFile(filepath.Join(boxDir, codeFile), []byte(code), 0644); err != nil {
-			return model.Result{}, err
-		}
+	fmt.Println(boxDir)
+	if codeFile != "" {
+		os.WriteFile(filepath.Join(boxDir, codeFile), []byte(code), 0644)
 	}
 
-	// Write stdin
-	stdinFile := filepath.Join(workDir, "stdin.txt")
 	if stdin != "" {
-		if err := os.WriteFile(stdinFile, []byte(stdin), 0644); err != nil {
-			return model.Result{}, err
-		}
+		os.WriteFile(filepath.Join(workDir, "stdin.txt"), []byte(stdin), 0644)
 	}
 
-	// Compile
 	if len(compileCmd) > 0 {
-		args := []string{
-			"--cg",
-			"-s",
-			"-b", strconv.Itoa(boxID),
-			"--run",
-			"--",
-		}
-		args = append(args, compileCmd...)
-
+		args := append([]string{"--cg", "-s", "-b", strconv.Itoa(boxID), "--run", "--"}, compileCmd...)
 		cmd := exec.CommandContext(ctx, "isolate", args...)
-
 		var compileOut bytes.Buffer
 		cmd.Stdout = &compileOut
 		cmd.Stderr = &compileOut
-
 		if err := cmd.Run(); err != nil {
 			return model.Result{
 				Stdout:   compileOut.String(),
@@ -77,40 +57,62 @@ func RunInIsolate(
 			}, err
 		}
 	}
-	// Execute
 
-	metadataFile := filepath.Join(workDir, "metadata.txt")
+	if timeLimit < 0.5 {
+		timeLimit = 0.5
+	}
 
-	args := []string{
+	metaFile, err := os.CreateTemp("", "meta-*.txt")
+	if err != nil {
+		return model.Result{}, err
+	}
+	metadataFile := metaFile.Name()
+	metaFile.Close()
+	defer os.Remove(metadataFile)
+
+	args := append([]string{
 		"--cg",
 		"-s",
 		"-b", strconv.Itoa(boxID),
 		"-M", metadataFile,
-		"--stderr-to-stdout",
-		"-t", fmt.Sprintf("%.2f", timeLimit),
-		"-w", fmt.Sprintf("%.2f", timeLimit+2),
+		"--stderr-to-stdout", // Routes user's code errors to outBuf
+		"-t", fmt.Sprintf("%.3f", timeLimit),
+		"-w", fmt.Sprintf("%.3f", timeLimit+2.0),
 		"-m", strconv.Itoa(memoryLimitKB),
 		"--run",
-		"--",
-	}
-	args = append(args, runCmd...)
+		"--", // CRITICAL: Separates isolate flags from the sandbox command
+	}, runCmd...)
 
 	cmd := exec.CommandContext(ctx, "isolate", args...)
+	fmt.Printf("DEBUG CMD: %s\n", cmd.String())
 
 	if stdin != "" {
-		f, err := os.Open(stdinFile)
-		if err == nil {
+		if f, err := os.Open(filepath.Join(workDir, "stdin.txt")); err == nil {
 			defer f.Close()
 			cmd.Stdin = f
 		}
 	}
 
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
-	fmt.Printf("Run: isolate %v\n", args)
+	var outBuf bytes.Buffer
+	var errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf // Captures isolate's own system/crash errors
+
 	runErr := cmd.Run()
+
+	// Print full diagnostics to your console if isolate fails
+	if runErr != nil || errBuf.Len() > 0 {
+		fmt.Printf("ISOLATE RUN_ERR: %v\n", runErr)
+		fmt.Printf("ISOLATE STDERR: %s\n", errBuf.String())
+	}
+
 	metaBytes, _ := os.ReadFile(metadataFile)
 	meta := parseMetadata(string(metaBytes))
+
+	// Isolate writes internal failure reasons to 'message' in the metadata
+	if msg, exists := meta["message"]; exists && msg != "" {
+		fmt.Printf("ISOLATE META MESSAGE: %s\n", msg)
+	}
 
 	exitCode := 0
 	if meta["exitcode"] != "" {
@@ -119,17 +121,21 @@ func RunInIsolate(
 		exitCode = e.ExitCode()
 	}
 
-	if meta["status"] == "TO" || ctx.Err() == context.DeadlineExceeded {
-		return model.Result{ExitCode: -1}, context.DeadlineExceeded
-	}
-
 	if (meta["status"] == "SG" && meta["exitsig"] == "9") || meta["status"] == "XX" {
 		exitCode = 137
 	}
 
+	if meta["status"] == "TO" {
+		runErr = context.DeadlineExceeded
+	} else if meta["status"] == "RE" || meta["status"] == "SG" {
+		if runErr == nil {
+			runErr = fmt.Errorf("runtime error")
+		}
+	}
+
 	return model.Result{
-		Stdout:   stdout.String(),
-		Stderr:   "",
+		Stdout:   outBuf.String(),
+		Stderr:   errBuf.String(), // Return it here so your worker can log it
 		ExitCode: exitCode,
 	}, runErr
 }

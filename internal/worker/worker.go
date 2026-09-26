@@ -42,15 +42,10 @@ func (w *Worker) Run(ctx context.Context) {
 func (w *Worker) process(ctx context.Context, job *model.Job) {
 	id, err := uuid.Parse(job.SubmissionID)
 	if err != nil {
-		log.Printf("invalid submission id %s: %v", job.SubmissionID, err)
 		return
 	}
 
-	// Mark as running
-	if err := w.store.UpdateVerdict(ctx, id, "running", nil, nil, nil); err != nil {
-		log.Printf("failed to mark running %s: %v", id, err)
-		return
-	}
+	w.store.UpdateVerdict(ctx, id, "running", nil, nil, nil)
 
 	exec, err := executor.Get(job.Language)
 	if err != nil {
@@ -61,33 +56,32 @@ func (w *Worker) process(ctx context.Context, job *model.Job) {
 
 	result, runErr := exec.Run(ctx, job)
 
+	var status, msg string
 	switch {
 	case runErr == context.DeadlineExceeded:
-		tle := "time limit exceeded"
-		w.store.UpdateVerdict(ctx, id, "completed", ptr("time_limit_exceeded"), nil, &tle)
+		status = "time_limit_exceeded"
+		msg = "time limit exceeded"
 	case result.ExitCode == 137:
-		mle := "memory limit exceeded"
-		w.store.UpdateVerdict(ctx, id, "completed", ptr("memory_limit_exceeded"), nil, &mle)
-	case runErr != nil:
-		msg := result.Stdout
+		status = "memory_limit_exceeded"
+		msg = "memory limit exceeded"
+	case runErr != nil || result.ExitCode != 0:
+		status = "runtime_error"
+		msg = result.Stdout
 		if msg == "" {
-			msg = runErr.Error()
+			if runErr != nil {
+				msg = runErr.Error()
+			} else {
+				msg = "runtime error"
+			}
 		}
-		w.store.UpdateVerdict(
-			ctx,
-			id,
-			"completed",
-			ptr("runtime_error"),
-			nil,
-			&msg,
-		)
 	default:
-		w.store.UpdateVerdict(ctx, id, "completed", ptr("accepted"), ptr(result.Stdout), nil)
+		status = "accepted"
+		msg = result.Stdout
 	}
 
-	log.Printf("submission %s → %s", id, verdictFromResult(runErr, result.ExitCode))
+	w.store.UpdateVerdict(ctx, id, "completed", ptr(status), ptr(result.Stdout), ptr(msg))
+	log.Printf("submission %s → %s (exit: %d)", id, status, result.ExitCode)
 }
-
 func ptr(s string) *string {
 	if s == "" {
 		return nil
