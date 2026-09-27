@@ -1,46 +1,37 @@
 FROM ubuntu:22.04
 
 ENV DEBIAN_FRONTEND=noninteractive
-ENV GO_VERSION=1.22.0
 
-# Install dependencies
 RUN apt-get update && apt-get install -y \
     build-essential \
+    binutils \
+    python3 \
+    curl \
+    ca-certificates \
     git \
     make \
-    gcc \
-    g++ \
-    curl \
     pkg-config \
     libcap-dev \
     libseccomp-dev \
     libsystemd-dev \
-    python3 \
-    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Go
-RUN curl -fsSL https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz \
-    | tar -C /usr/local -xz
 
-ENV PATH="/usr/local/go/bin:${PATH}"
-
-# Create isolate system user
 RUN useradd --system \
     --home-dir /nonexistent \
     --shell /usr/sbin/nologin \
-    isolate && \
-    echo "isolate:100000:65536" >> /etc/subuid && \
-    echo "isolate:100000:65536" >> /etc/subgid
+    isolate \
+    && echo "isolate:100000:65536" >> /etc/subuid \
+    && echo "isolate:100000:65536" >> /etc/subgid
 
-# Build and install isolate
-RUN git clone https://github.com/ioi/isolate.git /tmp/isolate && \
-    cd /tmp/isolate && \
-    make isolate && \
-    make install && \
-    rm -rf /tmp/isolate
+RUN git clone --depth 1 \
+    https://github.com/ioi/isolate.git \
+    /tmp/isolate \
+    && cd /tmp/isolate \
+    && make isolate \
+    && make install \
+    && rm -rf /tmp/isolate
 
-# Use cgroup v2 directly (don't depend on isolate-cg-keeper)
 RUN sed -i \
     's|cg_root = auto:/run/isolate/cgroup|cg_root = /sys/fs/cgroup|' \
     /usr/local/etc/isolate
@@ -53,6 +44,10 @@ RUN go mod download
 
 COPY . .
 
-RUN go build -buildvcs=false -o /usr/local/bin/worker ./cmd/worker
+RUN go build \
+    -buildvcs=false \
+    -trimpath \
+    -o /usr/local/bin/worker \
+    ./cmd/worker
 
 CMD ["/usr/local/bin/worker"]

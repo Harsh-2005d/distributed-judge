@@ -25,8 +25,17 @@ func main() {
 		log.Fatalf("failed to connect to redis: %v", err)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(
+		context.Background(),
+		syscall.SIGINT,
+		syscall.SIGTERM,
+	)
 	defer stop()
+
+	go func() {
+		<-ctx.Done()
+		log.Printf("SIGNAL RECEIVED: %v", ctx.Err())
+	}()
 
 	w := worker.New(db, q)
 	log.Println("worker started, waiting for jobs...")

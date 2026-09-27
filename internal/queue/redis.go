@@ -3,6 +3,8 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"time"
 
 	"github.com/go-gateway/internal/model"
 	"github.com/redis/go-redis/v9"
@@ -38,8 +40,11 @@ func (q *Queue) Push(ctx context.Context, job model.Job) error {
 }
 
 func (q *Queue) Pop(ctx context.Context) (*model.Job, error) {
-	res, err := q.client.BRPop(ctx, 0, SubmissionsKey).Result()
+	res, err := q.client.BRPop(ctx, time.Second, SubmissionsKey).Result()
 	if err != nil {
+		if errors.Is(err, redis.Nil) {
+			return nil, nil
+		}
 		return nil, err
 	}
 

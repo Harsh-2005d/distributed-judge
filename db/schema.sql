@@ -1,5 +1,3 @@
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-
 
 CREATE TYPE submission_status AS ENUM (
     'queued',
@@ -21,7 +19,8 @@ CREATE TYPE submission_verdict AS ENUM (
 
 
 CREATE TYPE programming_language AS ENUM (
-    'python'
+    'python',
+    'cpp'
 );
 
 

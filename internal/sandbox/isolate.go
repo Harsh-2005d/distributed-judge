@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,12 +31,15 @@ func RunInIsolate(
 	if err != nil {
 		return model.Result{}, fmt.Errorf("%w: %s", err, out)
 	}
+
 	workDir := strings.TrimSpace(string(out))
-	fmt.Println(workDir)
+	fmt.Printf("DEBUG WORKDIR: %s\n", workDir)
+
 	defer exec.Command("isolate", "--cg", "-b", strconv.Itoa(boxID), "--cleanup").Run()
 
 	boxDir := filepath.Join(workDir, "box")
-	fmt.Println(boxDir)
+	fmt.Printf("DEBUG BOXDIR: %s\n", boxDir)
+
 	if codeFile != "" {
 		os.WriteFile(filepath.Join(boxDir, codeFile), []byte(code), 0644)
 	}
@@ -43,19 +47,48 @@ func RunInIsolate(
 	if stdin != "" {
 		os.WriteFile(filepath.Join(workDir, "stdin.txt"), []byte(stdin), 0644)
 	}
+	ldSrc, err := os.Open("/usr/bin/ld.bfd")
+	if err != nil {
+		return model.Result{}, fmt.Errorf("open ld.bfd: %w", err)
+	}
+	defer ldSrc.Close()
+
+	ldDstPath := filepath.Join(boxDir, "ld")
+	ldDst, err := os.OpenFile(
+		ldDstPath,
+		os.O_CREATE|os.O_WRONLY|os.O_TRUNC,
+		0755,
+	)
+	if err != nil {
+		return model.Result{}, fmt.Errorf("create sandbox ld: %w", err)
+	}
+
+	if _, err := io.Copy(ldDst, ldSrc); err != nil {
+		ldDst.Close()
+		return model.Result{}, fmt.Errorf("copy ld.bfd: %w", err)
+	}
+
+	if err := ldDst.Close(); err != nil {
+		return model.Result{}, fmt.Errorf("close sandbox ld: %w", err)
+	}
 
 	if len(compileCmd) > 0 {
-		args := append([]string{"--cg", "-s", "-b", strconv.Itoa(boxID), "--run", "--"}, compileCmd...)
+		// Added '-p' to allow g++ to fork sub-processes like cc1plus
+		args := append([]string{"--cg", "-s", "-b", strconv.Itoa(boxID), "-p", "-E", "PATH", "--run", "--"}, compileCmd...)
 		cmd := exec.CommandContext(ctx, "isolate", args...)
+		fmt.Printf("DEBUG COMPILE CMD: %s\n", cmd.String())
+
 		var compileOut bytes.Buffer
 		cmd.Stdout = &compileOut
 		cmd.Stderr = &compileOut
 		if err := cmd.Run(); err != nil {
+			fmt.Printf("DEBUG COMPILE ERROR: %v\nDEBUG COMPILE OUTPUT:\n%s\n", err, compileOut.String())
 			return model.Result{
 				Stdout:   compileOut.String(),
 				ExitCode: 1,
 			}, err
 		}
+		fmt.Printf("DEBUG COMPILE SUCCESS OUTPUT:\n%s\n", compileOut.String())
 	}
 
 	if timeLimit < 0.5 {
@@ -74,17 +107,18 @@ func RunInIsolate(
 		"--cg",
 		"-s",
 		"-b", strconv.Itoa(boxID),
+		"-E", "PATH",
 		"-M", metadataFile,
-		"--stderr-to-stdout", // Routes user's code errors to outBuf
+		"--stderr-to-stdout",
 		"-t", fmt.Sprintf("%.3f", timeLimit),
 		"-w", fmt.Sprintf("%.3f", timeLimit+2.0),
 		"-m", strconv.Itoa(memoryLimitKB),
 		"--run",
-		"--", // CRITICAL: Separates isolate flags from the sandbox command
+		"--",
 	}, runCmd...)
 
 	cmd := exec.CommandContext(ctx, "isolate", args...)
-	fmt.Printf("DEBUG CMD: %s\n", cmd.String())
+	fmt.Printf("DEBUG RUN CMD: %s\n", cmd.String())
 
 	if stdin != "" {
 		if f, err := os.Open(filepath.Join(workDir, "stdin.txt")); err == nil {
@@ -96,22 +130,21 @@ func RunInIsolate(
 	var outBuf bytes.Buffer
 	var errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf // Captures isolate's own system/crash errors
+	cmd.Stderr = &errBuf
 
 	runErr := cmd.Run()
 
-	// Print full diagnostics to your console if isolate fails
-	if runErr != nil || errBuf.Len() > 0 {
-		fmt.Printf("ISOLATE RUN_ERR: %v\n", runErr)
-		fmt.Printf("ISOLATE STDERR: %s\n", errBuf.String())
-	}
+	fmt.Printf("DEBUG RUN STDERR: %s\n", errBuf.String())
+	fmt.Printf("DEBUG RUN STDOUT: %s\n", outBuf.String())
+	fmt.Printf("DEBUG RUN ERR: %v\n", runErr)
 
 	metaBytes, _ := os.ReadFile(metadataFile)
+	fmt.Printf("DEBUG META FILE:\n%s\n", string(metaBytes))
+
 	meta := parseMetadata(string(metaBytes))
 
-	// Isolate writes internal failure reasons to 'message' in the metadata
 	if msg, exists := meta["message"]; exists && msg != "" {
-		fmt.Printf("ISOLATE META MESSAGE: %s\n", msg)
+		fmt.Printf("DEBUG ISOLATE MESSAGE: %s\n", msg)
 	}
 
 	exitCode := 0
@@ -135,11 +168,10 @@ func RunInIsolate(
 
 	return model.Result{
 		Stdout:   outBuf.String(),
-		Stderr:   errBuf.String(), // Return it here so your worker can log it
+		Stderr:   errBuf.String(),
 		ExitCode: exitCode,
 	}, runErr
 }
-
 func parseMetadata(data string) map[string]string {
 	meta := make(map[string]string)
 	for _, line := range strings.Split(data, "\n") {

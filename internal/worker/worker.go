@@ -22,20 +22,20 @@ func New(s *store.Store, q *queue.Queue) *Worker {
 
 func (w *Worker) Run(ctx context.Context) {
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		default:
-			job, err := w.queue.Pop(ctx)
-			if err != nil {
-				if ctx.Err() != nil {
-					return // clean shutdown
-				}
-				log.Printf("queue pop error: %v", err)
-				continue
+		job, err := w.queue.Pop(ctx)
+
+		if err != nil {
+			if ctx.Err() != nil {
+				return
 			}
-			go w.process(ctx, job)
+			log.Printf("queue pop error: %v", err)
+			continue
 		}
+
+		if job == nil {
+			continue
+		}
+		go w.process(ctx, job)
 	}
 }
 
