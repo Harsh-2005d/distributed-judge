@@ -47,14 +47,7 @@ func (w *Worker) process(ctx context.Context, job *model.Job) {
 
 	w.store.UpdateVerdict(ctx, id, "running", nil, nil, nil)
 
-	exec, err := executor.Get(job.Language)
-	if err != nil {
-		errStr := err.Error()
-		w.store.UpdateVerdict(ctx, id, "failed", ptr("internal_error"), nil, &errStr)
-		return
-	}
-
-	result, runErr := exec.Run(ctx, job)
+	result, runErr := executor.Run(ctx, job)
 
 	var status, msg string
 	switch {
