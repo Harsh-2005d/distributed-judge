@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"fmt"
 	"log"
 
 	"github.com/go-gateway/internal/executor"
@@ -50,30 +51,46 @@ func (w *Worker) process(ctx context.Context, job *model.Job) {
 	result, runErr := executor.Run(ctx, job)
 
 	var status, msg string
-	switch {
-	case runErr == context.DeadlineExceeded:
-		status = "time_limit_exceeded"
-		msg = "time limit exceeded"
-	case result.ExitCode == 137:
-		status = "memory_limit_exceeded"
-		msg = "memory limit exceeded"
-	case runErr != nil || result.ExitCode != 0:
-		status = "runtime_error"
-		msg = result.Stdout
-		if msg == "" {
-			if runErr != nil {
-				msg = runErr.Error()
-			} else {
-				msg = "runtime error"
+	if runErr != nil {
+		status = "internal_error"
+		msg = runErr.Error()
+		log.Printf("submission %s encountered internal error: %v", id, runErr)
+	} else {
+		switch result.Verdict {
+		case "Accepted":
+			status = "accepted"
+		case "Wrong Answer":
+			status = "wrong_answer"
+		case "Time Limit Exceeded":
+			status = "time_limit_exceeded"
+		case "Memory Limit Exceeded":
+			status = "memory_limit_exceeded"
+		case "Runtime Error":
+			status = "runtime_error"
+		case "Compile Error":
+			status = "compile_error"
+		default:
+			status = "internal_error"
+			if result.Verdict != "" {
+				status = result.Verdict
 			}
 		}
-	default:
-		status = "accepted"
-		msg = result.Stdout
+
+		if len(result.TestCases) > 0 {
+			last := result.TestCases[len(result.TestCases)-1]
+			if last.Verdict != "Accepted" {
+				msg = fmt.Sprintf("Failed on test %d: %s\nStdout:\n%s\nStderr:\n%s", last.ID, last.Verdict, last.Stdout, last.Stderr)
+			}
+		} else {
+			msg = result.Stdout
+			if msg == "" {
+				msg = result.Stderr
+			}
+		}
 	}
 
 	w.store.UpdateVerdict(ctx, id, "completed", ptr(status), ptr(result.Stdout), ptr(msg))
-	log.Printf("submission %s → %s (exit: %d)", id, status, result.ExitCode)
+	log.Printf("submission %s → %s", id, status)
 }
 func ptr(s string) *string {
 	if s == "" {

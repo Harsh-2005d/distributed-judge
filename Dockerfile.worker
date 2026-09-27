@@ -6,7 +6,6 @@ RUN apt-get update && apt-get install -y \
     build-essential \
     binutils \
     python3 \
-    golang-go \
     curl \
     ca-certificates \
     git \
@@ -36,7 +35,13 @@ RUN git clone --depth 1 \
 RUN sed -i \
     's|cg_root = auto:/run/isolate/cgroup|cg_root = /sys/fs/cgroup|' \
     /usr/local/etc/isolate
+RUN curl -fsSL https://go.dev/dl/go1.26.3.linux-amd64.tar.gz \
+    -o /tmp/go.tar.gz \
+    && rm -rf /usr/local/go \
+    && tar -C /usr/local -xzf /tmp/go.tar.gz \
+    && rm /tmp/go.tar.gz
 
+ENV PATH="/usr/local/go/bin:${PATH}"
 # Build worker
 WORKDIR /app
 

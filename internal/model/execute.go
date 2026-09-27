@@ -17,11 +17,12 @@ type ExecuteResponse struct {
 }
 
 type Job struct {
-	SubmissionID string  `json:"submission_id"`
-	Language     string  `json:"language"`
-	Code         string  `json:"code"`
-	TimeLimit    float64 `json:"time_limit"`
-	MemoryLimit  int     `json:"memory_limit"`
+	SubmissionID    string  `json:"submission_id"`
+	Language        string  `json:"language"`
+	Code            string  `json:"code"`
+	TimeLimit       float64 `json:"time_limit"`
+	MemoryLimit     int     `json:"memory_limit"`
+	TestCaseFileKey string  `json:"test_case_file_key"`
 }
 
 type Submission struct {
@@ -71,6 +72,25 @@ type Submission struct {
 }
 
 type Result struct {
+	Stdout        string
+	Stderr        string
+	ExitCode      int
+	IsolateStatus string
+	Verdict       string // aggregated verdict, e.g. Accepted, Wrong Answer
+	TestCases     []TestCaseResult
+}
+
+type TestCase struct {
+	ID             int
+	Input          string
+	ExpectedOutput string
+}
+
+type TestCaseResult struct {
+	ID            int
+	Verdict       string
+	Time          float64
+	Memory        int
 	Stdout        string
 	Stderr        string
 	ExitCode      int

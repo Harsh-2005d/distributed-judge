@@ -78,11 +78,12 @@ func (h *SubmitHandler) Submit(w http.ResponseWriter, r *http.Request) {
 
 	// 2. Push to Redis
 	if err := h.Queue.Push(r.Context(), model.Job{
-		SubmissionID: sub.ID.String(),
-		Language:     sub.Language,
-		Code:         sub.SourceCode,
-		TimeLimit:    float64(req.TimeLimitMS) / 1000.0, // Convert ms back to seconds if Job requires it
-		MemoryLimit:  req.MemoryLimitKB,
+		SubmissionID:    sub.ID.String(),
+		Language:        sub.Language,
+		Code:            sub.SourceCode,
+		TimeLimit:       float64(req.TimeLimitMS) / 1000.0, // Convert ms back to seconds if Job requires it
+		MemoryLimit:     req.MemoryLimitKB,
+		TestCaseFileKey: req.TestCaseFileKey,
 	}); err != nil {
 		http.Error(w, "failed to queue submission", http.StatusInternalServerError)
 		return
