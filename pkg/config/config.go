@@ -3,6 +3,7 @@ package config
 import (
 	"log"
 	"os"
+	"strconv"
 )
 
 type Config struct {
@@ -13,6 +14,7 @@ type Config struct {
 	StorageBackend string
 	S3BucketName   string
 	AWSRegion      string
+	MaxWorkers     int
 }
 
 func Load() *Config {
@@ -24,14 +26,28 @@ func Load() *Config {
 		StorageBackend: getEnv("STORAGE_BACKEND", "local"),
 		S3BucketName:   getEnv("S3_BUCKET_NAME", ""),
 		AWSRegion:      getEnv("AWS_REGION", "us-east-1"),
+		MaxWorkers:     getEnvInt("MAX_WORKERS", 8),
 	}
 	return cfg
 }
 
-func getEnv(key, fallback string) string {
+func getEnv(key string, fallback string) string {
 	if val := os.Getenv(key); val != "" {
 		return val
 	}
 	log.Printf("env %s not set, using default", key)
 	return fallback
+}
+
+func getEnvInt(key string, fallback int) int {
+	val := os.Getenv(key)
+	if val == "" {
+		log.Printf("env %s not set, using default", key)
+	}
+	w, err := strconv.Atoi(val)
+	if err != nil || w < 1 {
+		log.Printf("env %s invalid (%q), using default %d", key, val, fallback)
+		return fallback
+	}
+	return w
 }

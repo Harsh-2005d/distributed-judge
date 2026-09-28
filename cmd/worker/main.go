@@ -58,7 +58,7 @@ func main() {
 		log.Printf("SIGNAL RECEIVED: %v", ctx.Err())
 	}()
 
-	w := worker.New(db, q)
+	w := worker.New(db, q, cfg.MaxWorkers)
 	log.Println("worker started, waiting for jobs...")
 	w.Run(ctx)
 	log.Println("worker shut down cleanly")

@@ -1,6 +1,6 @@
 # Project Analysis — Distributed Code Execution Engine
 
-> **Analyzed on:** 2026-07-12  
+> **Analyzed on:** 2026-07-12 | **Updated on:** 2026-09-27  
 > **Goal:** Replica of [Judge0 architecture](https://doi.org/10.23919/MIPRO.2019.8757223) built in Go  
 > **Module:** `github.com/go-gateway`  
 > **Language:** Go 1.26.3
@@ -9,7 +9,7 @@
 
 ## 1. What Has Been Built (Current State)
 
-The project has a **solid, working core pipeline** — the end-to-end happy path from HTTP submission to sandboxed Docker execution and verdict persistence is fully functional. Below is a component-by-component breakdown.
+The project has a **solid, working core pipeline** — the end-to-end happy path from HTTP submission to sandboxed isolate execution, judge-style output comparison, and verdict persistence is fully functional.
 
 ---
 
@@ -18,7 +18,7 @@ The project has a **solid, working core pipeline** — the end-to-end happy path
 | File | Status | Notes |
 |------|--------|-------|
 | `cmd/api/main.go` | ✅ Complete | Bootstraps config, Postgres pool, Redis queue, HTTP server |
-| `cmd/worker/main.go` | ✅ Complete | Bootstraps worker with graceful shutdown via `signal.NotifyContext` |
+| `cmd/worker/main.go` | ✅ Complete | Bootstraps storage provider, worker with graceful shutdown via `signal.NotifyContext` |
 
 Both binaries are independently deployable — this is the correct Judge0 pattern of separating the **API Gateway** from the **Code Execution Engine (CEE)** workers.
 
@@ -29,9 +29,10 @@ Both binaries are independently deployable — this is the correct Judge0 patter
 | Feature | Status |
 |---------|--------|
 | Env-var based config (`DATABASE_URL`, `REDIS_URL`, `PORT`) | ✅ Done |
+| `JWT_SECRET` config | ✅ Done |
+| `STORAGE_BACKEND`, `S3_BUCKET_NAME`, `AWS_REGION` config | ✅ Done |
 | Fallback defaults (hardcoded dev credentials) | ✅ Done |
 | Secret management / vault integration | ❌ Not done |
-| `docker-compose.yml` / K8s manifests | 🟡 `docker-compose.yml` done, K8s manifests missing |
 
 **Note:** `config.go` has a hardcoded `wolverine:dahiya2809` credential as the Postgres fallback — this is a dev convenience but should never reach production.
 
@@ -46,10 +47,8 @@ Both binaries are independently deployable — this is the correct Judge0 patter
 | `GetSubmission` — fetch by UUID | ✅ Done |
 | `UpdateVerdict` — sets status, output, error, finished_at | ✅ Done |
 | Schema (`schema.sql`) with UUID PK, all verdict columns | ✅ Done |
-| Database migrations tooling (e.g., `goose`, `migrate`) | ✅ Done |
+| Database migrations tooling (`golang-migrate`) | ✅ Done |
 | Input-size guards on `code` field | ❌ Not done |
-
-**Schema design is correct** — the `submissions` table covers all lifecycle states: `queued → running → ok | tle | mle | runtime_error | internal_error`.
 
 ---
 
@@ -58,13 +57,11 @@ Both binaries are independently deployable — this is the correct Judge0 patter
 | Feature | Status |
 |---------|--------|
 | Redis `LPUSH` on submit | ✅ Done |
-| Redis `BRPOP` with blocking wait (0 timeout = block forever) | ✅ Done |
-| JSON serialization of `Job` struct | ✅ Done |
+| Redis `BRPOP` with blocking wait | ✅ Done |
+| JSON serialization of `Job` struct (`TestCaseFileKey` included) | ✅ Done |
 | Queue key: `submissions:queue` | ✅ Done |
 | Dead-letter queue / failed job handling | ❌ Not done |
 | Job retry logic | ❌ Not done |
-
-The LPUSH/BRPOP pattern matches Judge0's design exactly — workers burn zero CPU while idle.
 
 ---
 
@@ -76,30 +73,24 @@ The LPUSH/BRPOP pattern matches Judge0's design exactly — workers burn zero CP
 |-------|--------|-------|
 | `POST /submissions` | ✅ Done | Submit code, returns `{id, status: queued}` |
 | `GET /submissions/{id}` | ✅ Done | Poll verdict |
-| `POST /execute` | 🟡 Commented out | Legacy synchronous execute endpoint, kept but unused |
 | `POST /auth` | ✅ Done | JWT issuance endpoint |
-| `GET /metrics` | ❌ Missing | Prometheus metrics endpoint from README |
+| `GET /metrics` | ❌ Missing | Prometheus metrics endpoint |
 
 #### Middleware (`internal/api/middleware/`)
 
 | Feature | Status |
 |---------|--------|
-| JWT Authentication | ✅ Done |
-| Rate Limiting (token-bucket per IP) | ❌ **Directory is empty** |
+| JWT Authentication (`JWTAuth` wraps entire mux) | ✅ Done — blocks all routes except `/auth` |
+| Rate Limiting (token-bucket per IP) | ❌ Not implemented |
 | Circuit Breaker | ❌ Not implemented |
 | Request Logger | ❌ Not implemented |
-
-> **This is the largest gap.** The middleware directory exists but contains zero files. The README describes JWT auth, rate limiting, and circuit breakers — none are implemented.
 
 #### Handlers
 
 | Handler | Status | Notes |
 |---------|--------|-------|
-| `SubmitHandler.Submit` | ✅ Done | Writes to DB, pushes to Redis |
+| `SubmitHandler.Submit` | ✅ Done | Writes to DB, pushes to Redis with `TestCaseFileKey` |
 | `SubmitHandler.GetSubmission` | ✅ Done | UUID validation, DB fetch, JSON response |
-| `Execute` (legacy) | ✅ Code exists | Synchronous path, now commented out of router |
-
-**Security gap:** Any unauthenticated client can submit code right now — there are no auth checks at the handler or middleware level.
 
 ---
 
@@ -109,14 +100,14 @@ The LPUSH/BRPOP pattern matches Judge0's design exactly — workers burn zero CP
 |---------|--------|
 | BRPOP dequeue loop with context cancellation | ✅ Done |
 | Mark submission `running` before execution | ✅ Done |
-| Execute via `executor.Get(language)` | ✅ Done |
-| Verdict mapping: `DeadlineExceeded → tle`, `exit 137 → mle`, `err → runtime_error`, `nil → ok` | ✅ Done |
+| Execute via `executor.Run(job)` with injected storage provider | ✅ Done |
+| Verdict mapping: `Accepted`, `Wrong Answer`, `Time Limit Exceeded`, `Memory Limit Exceeded`, `Runtime Error`, `Compile Error` | ✅ Done |
 | Write verdict + output to Postgres | ✅ Done |
 | Graceful shutdown on SIGINT/SIGTERM | ✅ Done |
-| Worker concurrency (goroutine pool) | ❌ Not done — single-goroutine sequential processing |
+| Worker concurrency (unbounded `go` per job) | ⚠️ Concurrent but **no goroutine pool / cap** |
 | Worker metrics / utilization tracking | ❌ Not done |
 
-**Critical gap:** The worker processes one job at a time sequentially. Even with multiple worker replicas (K8s HPA), each individual process is single-threaded. A concurrent goroutine pool (e.g., `golang.org/x/sync/errgroup` or semaphore) would multiply throughput per pod.
+> **Note:** Jobs are dispatched with `go w.process(ctx, job)` — so execution IS concurrent. However there is no semaphore/pool limiting how many run simultaneously. Under heavy load this could exhaust resources.
 
 ---
 
@@ -124,59 +115,60 @@ The LPUSH/BRPOP pattern matches Judge0's design exactly — workers burn zero CP
 
 | Feature | Status |
 |---------|--------|
-| `Executor` interface (`Run(code string) (Result, error)`) | ✅ Done |
-| `PythonExecutor` — writes temp file, calls `sandbox.RunInContainer` | ✅ Done |
-| Language registry (`map[string]Executor`) | ✅ Done |
-| Python 3.11 via `python:3.11-slim` | ✅ Done |
-| Node.js / Go executors | ❌ Not done (marked "coming soon") |
-| Per-language resource tuning (different memory/CPU limits) | ❌ Not done — limits are hardcoded in sandbox |
-| Stdin support for test-case input | ❌ Not done |
-
-The extensibility design is excellent — adding a new language is one file + one registry line.
+| `Run(ctx, job)` → calls injected storage provider + sandbox | ✅ Done |
+| `SetProvider(p storage.Provider)` injection pattern | ✅ Done |
+| Language registry (`map[string]Language`) | ✅ Done |
+| Python executor | ✅ Done |
+| C++ executor (compile + run) | ✅ Done |
+| Go executor | ⚠️ Defined but **commented out** in `registry.go` |
+| Node.js executor | ❌ Not present |
+| Inner `coreutils timeout` wrapper in run command | ❌ Not done — time limiting done via isolate flags only |
+| Per-language resource tuning (different memory/CPU limits) | ❌ Not done — limits are per-submission from request |
 
 ---
 
-### 1.8 Sandbox (`internal/sandbox/`)
-
-#### `docker.go` — Sandboxed Execution
-
-| Security Control | Status | Notes |
-|-----------------|--------|-------|
-| `--network none` | ✅ Done | No outbound network |
-| `--memory 128m` | ✅ Done | OOM kill → exit 137 → `mle` |
-| `--cpus 0.5` | ✅ Done | cgroup CPU throttle |
-| `--pids-limit 64` | ✅ Done | Fork bomb protection |
-| Read-only volume mount (`:ro`) | ✅ Done |  |
-| Named container + `docker kill` on timeout | ✅ Done | No leaked containers |
-| Outer `context.WithTimeout` (Go-side) | ✅ Done | Container hang recovery |
-| Inner `coreutils timeout` (wall-clock) | ❌ Not done | README mentions it but it's not in the `cmd` array |
-| `--read-only` filesystem for container root | ❌ Not done |
-| User namespace isolation (`--user nobody`) | ❌ Not done |
-| `--security-opt no-new-privileges` | ❌ Not done |
-| `--cap-drop ALL` | ❌ Not done |
-
-The dual-timeout described in the README (inner `timeout 5s` + outer Go context) is only half-implemented — the Go context timeout exists but the `coreutils timeout` wrapper inside the container is absent.
-
-#### `local.go` — Unsandboxed Local Execution
+### 1.8 Storage (`pkg/storage/`)
 
 | Feature | Status |
 |---------|--------|
-| Runs code directly on host OS with timeout | ✅ Done |
-| Used by old synchronous `/execute` path | 🟡 Exists but unused |
-
-> **Security risk:** `local.go` runs arbitrary code on the host. It's currently unused (the router comments out `/execute`), but its existence is a hazard — it should either be gated behind a `dev`-only build tag or removed.
+| `Provider` interface (`GetTestCases(ctx, key)`) | ✅ Done |
+| `local.Provider` — reads `.in`/`.out` pairs from local directory | ✅ Done |
+| `s3.Provider` — downloads `.in`/`.out` from S3 prefix; caches to `/tmp/testcases/{key}` | ✅ Done |
+| Provider injected via `STORAGE_BACKEND` env var at worker startup | ✅ Done |
+| Test case upload API (`POST /problems/{id}/testcases`) | ❌ Not done |
 
 ---
 
-### 1.9 Model (`internal/model/execute.go`)
+### 1.9 Sandbox (`internal/sandbox/`)
+
+#### `isolate.go` — Isolate Sandboxed Execution
+
+| Feature | Status | Notes |
+|---------|--------|-------|
+| Isolate sandbox init/cleanup (`--init`, `--cleanup`) | ✅ Done |
+| Cgroup-based memory enforcement (`--cg`, `-m`) | ✅ Done |
+| CPU time limit (`-t`) + wall time limit (`-w`) | ✅ Done |
+| Environment whitelist (`-E PATH`) | ✅ Done |
+| Metadata file parsing (status, exitcode, time, memory) | ✅ Done |
+| Separate compile step inside isolate (with `-p` for forking) | ✅ Done |
+| Stdin injection per test case | ✅ Done |
+| Multi-test-case loop (`RunTestCasesInIsolate`) | ✅ Done |
+| Codeforces-style token comparison (`compareOutputs`) | ✅ Done |
+| Verdict: Accepted, Wrong Answer, TLE, MLE, RE, Compile Error | ✅ Done |
+| Stop on first failed test case | ✅ Done |
+| Inner `coreutils timeout` in command arrays | ❌ Not done |
+| Explicit `--user` UID flag | ❌ Not done |
+
+---
+
+### 1.10 Model (`internal/model/execute.go`)
 
 All necessary types are defined:
-- `ExecuteRequest` / `ExecuteResponse` (legacy sync path)
-- `Job` (queued job payload)
-- `Submission` (DB record)
-- `Result` (stdout/stderr/exitCode from sandbox)
-
-Everything is idiomatic Go with proper JSON tags and pointer types for nullable fields.
+- `Job` (queued job payload, includes `TestCaseFileKey`)
+- `Submission` (DB record with full verdict fields)
+- `Result` (aggregated verdict + per-test-case breakdown)
+- `TestCase` (ID, Input, ExpectedOutput)
+- `TestCaseResult` (ID, Verdict, Time, Memory, Stdout, Stderr, ExitCode, IsolateStatus)
 
 ---
 
@@ -185,22 +177,28 @@ Everything is idiomatic Go with proper JSON tags and pointer types for nullable 
 ```
 README Target                         │ Current Status
 ──────────────────────────────────────┼────────────────────────────────────────
-JWT Authentication                    │ ✅ Done
-Token-bucket Rate Limiting (per IP)   │ ❌ Middleware dir is empty
+JWT Authentication                    │ ✅ Done — wraps entire mux
+Token-bucket Rate Limiting (per IP)   │ ❌ Middleware dir has only auth.go
 Circuit Breaker                       │ ❌ Not started
 POST /auth endpoint                   │ ✅ Done
 GET /metrics (Prometheus)             │ ❌ Not started
-deploy/docker-compose.yml             │ ✅ Done
-deploy/k8s/ manifests                 │ ❌ Files missing (referenced in README)
-deploy/grafana/ dashboard             │ ❌ Files missing (referenced in README)
-Worker goroutine concurrency pool     │ ❌ Worker is single-threaded
-Inner coreutils timeout               │ ❌ Only outer Go timeout exists
-Node.js / Go language executors       │ ❌ Only Python done
-Per-language resource tuning          │ ❌ Hardcoded in sandbox
-Stdin / test-case input support       │ ❌ Not implemented
-Database migration tooling            │ ✅ golang-migrate in docker-compose
+deploy/docker-compose.yml             │ ✅ Done (with storage env var docs)
+deploy/k8s/ manifests                 │ ❌ Directory does not exist
+deploy/grafana/ dashboard             │ ❌ Directory does not exist
+Worker goroutine pool (capped)        │ ⚠️ Concurrent but unbounded
+Inner coreutils timeout               │ ❌ Only isolate -t/-w flags exist
+Node.js executor                      │ ❌ Not present
+Go executor                           │ ⚠️ Defined but commented out
+Per-language resource tuning          │ ❌ Per-submission from request only
+Stdin / test-case input support       │ ✅ Done (both single and multi-TC)
+Expected output / WA/AC verdict       │ ✅ Done (Codeforces token comparison)
+Storage abstraction (local + S3)      │ ✅ Done
+Compile + run phase split             │ ✅ Done (g++ → isolate → ./main)
+Database migration tooling            │ ✅ Done (golang-migrate)
 Dead-letter / retry queue             │ ❌ Not implemented
-Security hardening (--cap-drop, user) │ ❌ Partial
+Security hardening (isolate built-in) │ ⚠️ Isolate namespaces + cgroups; no --user
+Test case upload API endpoint         │ ❌ Not implemented
+Webhook / callback verdict push       │ ❌ Clients must poll
 KEDA autoscaler integration           │ ❌ No manifests exist
 ```
 
@@ -210,17 +208,16 @@ KEDA autoscaler integration           │ ❌ No manifests exist
 
 | Judge0 Concept | Paper Description | Project Implementation |
 |---------------|-------------------|----------------------|
-| **Isolate** sandbox | `isolate` — Linux namespaces + cgroups | Docker with cgroup flags — simpler but less precise |
-| **Worker pool** | Multiple CEE processes, each picks one job | Single-threaded Go worker per pod; scalable via K8s replicas |
-| **Queue** | Sidekiq (Redis-backed) | Direct Redis LPUSH/BRPOP — functionally equivalent |
-| **Verdict codes** | Detailed (AC, WA, TLE, MLE, RE, CE, IE) | Simplified: `ok`, `tle`, `mle`, `runtime_error`, `internal_error` |
-| **Compile step** | Separate compile + run phases for compiled langs | Not implemented — only interpreted Python |
-| **stdin injection** | Passes test input to code via stdin | ❌ Not implemented |
-| **Expected output** | Compare output vs. expected for AC/WA | ❌ Not implemented — no judge logic |
+| **Isolate** sandbox | `isolate` — Linux namespaces + cgroups | ✅ `isolate` binary used directly with cgroup flags |
+| **Worker pool** | Multiple CEE processes, each picks one job | ⚠️ Unbounded goroutines per pod; K8s replicas for scale |
+| **Queue** | Sidekiq (Redis-backed) | ✅ Redis LPUSH/BRPOP — functionally equivalent |
+| **Verdict codes** | Detailed (AC, WA, TLE, MLE, RE, CE, IE) | ✅ AC, WA, TLE, MLE, RE, CE, Internal Error all mapped |
+| **Compile step** | Separate compile + run phases for compiled langs | ✅ Compile inside isolate, separate from run phase |
+| **stdin injection** | Passes test input to code via stdin | ✅ Per test case, written to `stdin.txt` and piped |
+| **Expected output** | Compare output vs. expected for AC/WA | ✅ Token-based whitespace-insensitive comparison |
+| **Storage** | Test cases stored per-problem | ✅ Local FS or S3 via pluggable `Provider` interface |
 | **Callback URL** | Webhook-style push on verdict | ❌ Not implemented — client must poll |
-| **Multi-tenancy** | Per-client tokens with quotas | 🟡 JWT implemented, quotas missing |
-
-> **Key insight:** The project is a solid infrastructure skeleton implementing the *execution pipeline* of Judge0. It does **not yet** implement the *judge* part — there's no test-case input/output comparison, no compile/run phase split, and no WA/AC verdict. It's currently a "run code, return output" engine.
+| **Multi-tenancy** | Per-client tokens with quotas | 🟡 JWT implemented, quotas/rate limiting missing |
 
 ---
 
@@ -229,12 +226,12 @@ KEDA autoscaler integration           │ ❌ No manifests exist
 | Aspect | Rating | Notes |
 |--------|--------|-------|
 | Package structure | ⭐⭐⭐⭐⭐ | Clean domain separation, idiomatic Go layout |
-| Error handling | ⭐⭐⭐⭐ | Errors propagated correctly; some silent ignores in worker |
+| Error handling | ⭐⭐⭐⭐ | Errors propagated correctly; debug logging added to worker |
 | Context propagation | ⭐⭐⭐⭐⭐ | Properly threaded through all layers |
 | Graceful shutdown | ⭐⭐⭐⭐⭐ | SIGINT/SIGTERM handled in worker |
-| Security | ⭐⭐⭐ | Docker flags are good; no auth at all is critical gap |
+| Security | ⭐⭐⭐⭐ | Isolate sandbox is correct; no rate limiting is a gap |
 | Observability | ⭐ | Only `log.Printf` — no metrics, no tracing |
-| Test coverage | ⭐ | No tests found in any package |
+| Test coverage | ⭐ | No automated tests |
 | Documentation | ⭐⭐⭐⭐⭐ | Excellent README with architecture diagrams |
 
 ---
@@ -244,14 +241,15 @@ KEDA autoscaler integration           │ ❌ No manifests exist
 ```
 Client
   │
-  │  POST /submissions {"language":"python","code":"print(1+1)"}
+  │  POST /submissions {JSON with code, language, test_case_file_key, ...}
   ▼
 [cmd/api/main.go] → [internal/api/router.go]
   │
+  │  middleware.JWTAuth() validates Bearer token → 401 if invalid
   ▼
 [handler/submission.go: Submit()]
-  ├─ store.CreateSubmission()  →  INSERT INTO submissions (status='queued')
-  └─ queue.Push(Job{...})      →  LPUSH submissions:queue <json>
+  ├─ store.CreateSubmission()   → INSERT INTO submissions (status='queued')
+  └─ queue.Push(Job{..., TestCaseFileKey})  → LPUSH submissions:queue <json>
   │
   │  HTTP 201 {"id":"<uuid>","status":"queued",...}
   ▼
@@ -259,31 +257,41 @@ Client polls GET /submissions/<uuid>
 
 Meanwhile...
 
-[cmd/worker/main.go] → [worker/worker.go: Run()]
-  │
-  │  BRPOP submissions:queue  (blocks until job arrives)
-  ▼
-[worker.go: process()]
+[cmd/worker/main.go]
+  ├─ config.Load() reads STORAGE_BACKEND
+  ├─ local.New() or s3.New() → executor.SetProvider(p)
+  └─ worker.New(db, q).Run(ctx)
+       │
+       │  BRPOP submissions:queue (blocks until job arrives)
+       ▼
+[worker.go: process()]  ← runs in a goroutine
   ├─ store.UpdateVerdict(id, "running", ...)
-  ├─ executor.Get("python")  →  PythonExecutor
-  └─ exec.Run(code)
+  └─ executor.Run(ctx, job)
        │
-       ├─ os.MkdirTemp()        create /tmp/exec-xxx/
-       ├─ os.WriteFile()        write main.py
-       └─ sandbox.RunInContainer("python:3.11-slim", tmpDir, [...])
-            │
-            └─ docker run --rm --name exec-<uuid> \
-                  --network none --memory 128m    \
-                  --cpus 0.5 --pids-limit 64      \
-                  -v /tmp/exec-xxx:/sandbox:ro    \
-                  python:3.11-slim                \
-                  python3 /sandbox/main.py
-            │
-            └─ capture stdout/stderr, exit code
-  │
-  └─ store.UpdateVerdict(id, verdict, stdout, stderr)
+       ├─ provider.GetTestCases(ctx, key)
+       │     local: os.ReadDir(key)  ← .in/.out pairs
+       │     s3:    s3.ListObjectsV2 → download → cache /tmp/testcases/{key}/
        │
-       └─  UPDATE submissions SET status=?, output=?, finished_at=NOW()
+       └─ sandbox.RunTestCasesInIsolate(...)
+            │
+            ├─ isolate --init  (create sandbox)
+            ├─ write source file to box/
+            ├─ copy ld.bfd to box/
+            │
+            ├─ [if compiled language]
+            │     isolate --run -- g++ -O2 -o main main.cpp
+            │     → Compile Error on failure
+            │
+            └─ for each TestCase:
+                  write input → stdin.txt
+                  isolate -t <TL> -w <TL+2> -m <ML> --run -- ./main
+                  parse metadata (time, memory, status)
+                  compareOutputs(actual, expected)  ← token-based
+                  → Accepted / Wrong Answer / TLE / MLE / RE
+                  break on first failure
+
+  └─ store.UpdateVerdict(id, "completed", verdict, stdout, msg)
+       └─ UPDATE submissions SET verdict=?, ...
 
 Client polls again → gets final verdict
 ```
@@ -294,33 +302,29 @@ Client polls again → gets final verdict
 
 ### 🔴 Critical (Security / Correctness)
 
-1. ~~**Implement JWT middleware** in `internal/api/middleware/` — block unauthenticated requests at the router level.~~ (Done)
-2. ~~**Add `POST /auth`** route — issue signed JWT tokens.~~ (Done)
-3. **Add inner `coreutils timeout`** — wrap the Python command as `["timeout", "5", "python3", "/sandbox/main.py"]` in `python.go` for precise wall-clock enforcement.
-4. **Add `--user nobody`**, `--cap-drop ALL`, `--security-opt no-new-privileges` to `docker.go`.
-5. **Remove or build-tag `local.go`** — running host-native code is unsafe.
+1. **Bounded goroutine pool** — replace unbounded `go w.process()` with a semaphore (e.g., `golang.org/x/sync/semaphore`) to cap concurrent sandbox executions.
+2. **Add inner `coreutils timeout`** — wrap run commands as `["timeout", "5", "./main"]` for precise wall-clock enforcement independent of isolate.
+3. **Rate limiting** — token-bucket middleware using `golang.org/x/time/rate` to protect from submission floods.
 
 ### 🟡 Important (Feature Completeness)
 
-6. **Concurrent worker goroutine pool** — use a semaphore or `golang.org/x/sync/semaphore` to run N jobs in parallel per worker pod.
-7. **Prometheus metrics** — `GET /metrics` endpoint tracking `submissions_total`, `queue_depth`, `execution_duration_seconds`.
-8. **Rate limiting** — token-bucket middleware using `golang.org/x/time/rate`.
-9. **Stdin support** — pass test-case input to executor, enable judge-style comparison.
-10. **Node.js and Go executors** — extend the registry.
+4. **Test case upload API** — `POST /problems/{id}/testcases` to accept `.zip`, validate pairs, store via `Provider`.
+5. **Prometheus metrics** — `GET /metrics` endpoint tracking `submissions_total`, `queue_depth`, `execution_duration_seconds`.
+6. **Dead-letter queue** — move failed jobs to a DLQ after N retries instead of silently discarding.
+7. **Node.js executor** — add to registry; uncomment Go executor.
 
 ### 🟢 Infrastructure
 
-11. ~~**Create `deploy/docker-compose.yml`** — the README references it but the file doesn't exist.~~ (Done)
-12. **Create `deploy/k8s/`** manifests — API deployment, worker deployment, KEDA HPA.
-13. ~~**Add database migration tooling** — `golang-migrate` or `goose`.~~ (Done)
-14. **Dead-letter queue** — move failed jobs to a DLQ after N retries.
+8. **Create `deploy/k8s/`** manifests — API deployment, worker deployment, KEDA HPA.
+9. **Create `deploy/grafana/`** dashboard JSON.
+10. **Dead-letter queue** — move failed jobs to a DLQ key after N retries.
 
 ### 🔵 Long-term (Full Judge0 Parity)
 
-15. **Compile + run phase split** — for C/C++/Java, add a compile step, map compilation errors to `compile_error` verdict.
-16. **Expected output comparison** — store expected output per submission, emit `accepted` or `wrong_answer`.
-17. **Circuit breaker** — wrap downstream calls (DB, Redis, Docker) with a breaker.
-18. **Webhook / callback** — push verdict to a callback URL instead of requiring polling.
+11. **Webhook / callback** — push verdict to a callback URL instead of requiring polling.
+12. **Circuit breaker** — wrap downstream calls (DB, Redis) with a breaker.
+13. **Per-language resource tuning** — default time/memory limits per language in the registry.
+14. **Multi-tenancy quotas** — per-client submission rate limits and monthly caps.
 
 ---
 
@@ -329,49 +333,51 @@ Client polls again → gets final verdict
 ```
 go-gateway/
 ├── cmd/
-│   ├── api/main.go              ✅ 33 lines  — bootstraps API server
-│   └── worker/main.go           ✅ 36 lines  — bootstraps worker process
+│   ├── api/main.go              ✅ — bootstraps API server
+│   └── worker/main.go           ✅ — bootstraps storage provider + worker
 ├── internal/
 │   ├── api/
-│   │   ├── router.go            ✅ 25 lines  — routes registered, wrapped with JWT middleware
+│   │   ├── router.go            ✅ — 3 routes + JWT middleware wrapper
 │   │   ├── handler/
-│   │   │   ├── submission.go    ✅ 74 lines  — Submit + GetSubmission
-│   │   │   ├── execute.go       🟡 49 lines  — legacy sync execute (unused)
-│   │   │   └── auth.go          ✅ 45 lines  — AuthHandler issues JWTs
+│   │   │   ├── submission.go    ✅ — Submit (with TestCaseFileKey) + GetSubmission
+│   │   │   └── auth.go          ✅ — AuthHandler issues JWTs
 │   │   └── middleware/
-│   │       └── auth.go          ✅ 49 lines  — JWT middleware
+│   │       └── auth.go          ✅ — JWT middleware
 │   ├── worker/
-│   │   └── worker.go            ✅ 89 lines  — dequeue → execute → verdict
+│   │   └── worker.go            ✅ — dequeue → execute → verdict (concurrent goroutines)
 │   ├── executor/
-│   │   ├── execute.go           ✅ 12 lines  — Executor interface
-│   │   ├── python.go            ✅ 46 lines  — Python executor
-│   │   └── registry.go          ✅ 18 lines  — language dispatch map
+│   │   ├── execute.go           ✅ — Run() uses injected Provider; SetProvider()
+│   │   └── registry.go          ✅ — python, cpp registered; go commented out
 │   ├── sandbox/
-│   │   ├── docker.go            ✅ 57 lines  — Docker run wrapper
-│   │   └── local.go             🟡 35 lines  — host-native exec (unused/unsafe)
+│   │   └── isolate.go           ✅ — RunInIsolate + RunTestCasesInIsolate + compareOutputs
 │   ├── store/
-│   │   ├── postgres.go          ✅ 71 lines  — 3 CRUD operations
-│   │   └── schema.sql           ✅ 12 lines  — submissions table
+│   │   ├── postgres.go          ✅ — 3 CRUD operations
+│   │   └── schema.sql           ✅ — submissions table
 │   ├── queue/
-│   │   └── redis.go             ✅ 53 lines  — LPUSH/BRPOP
+│   │   └── redis.go             ✅ — LPUSH/BRPOP
 │   └── model/
-│       └── execute.go           ✅ 41 lines  — all domain types
+│       └── execute.go           ✅ — Job, Submission, Result, TestCase, TestCaseResult
 └── pkg/
-    └── config/
-        └── config.go            ✅ 30 lines  — env-var config with defaults
+    ├── config/
+    │   └── config.go            ✅ — env-var config (DB, Redis, JWT, Storage)
+    └── storage/
+        ├── provider.go          ✅ — Provider interface
+        ├── local/
+        │   └── local.go         ✅ — local filesystem implementation
+        └── s3/
+            └── s3.go            ✅ — AWS S3 implementation with local cache
 
-Total: ~14 source files, ~648 lines of Go
-Missing: middleware/, deploy/, tests
+Missing: deploy/k8s/, deploy/grafana/, rate limiting middleware, metrics endpoint
 ```
 
 ---
 
 ## 8. Summary
 
-> The project is approximately **55-60% complete** relative to its aspirational architecture.
+> The project is approximately **70-75% complete** relative to its aspirational architecture.
 
-**What works:** The full async execution pipeline — HTTP API → PostgreSQL → Redis queue → Docker-sandboxed execution → verdict persistence — is functional and correct. The code quality is high, the package design is idiomatic Go, and the sandboxing flags are appropriate.
+**What works:** The full async execution pipeline — HTTP API → JWT auth → PostgreSQL → Redis queue → isolate-sandboxed execution with compile/run split → multi-test-case evaluation → Codeforces-style token comparison → WA/AC/TLE/MLE/RE/CE verdict → persistence — is **fully functional**. The pluggable storage backend (local FS + S3) provides a clean path to cloud deployment.
 
-**What's missing:** Rate limiting, observability (Prometheus), infrastructure files (K8s manifests), worker concurrency, most language executors, and judge logic (stdin/expected output).
+**What's missing:** Rate limiting, observability (Prometheus), infrastructure files (K8s manifests, Grafana), bounded worker goroutine pool, webhook callback, and test case upload API.
 
-The strongest foundation to build on is the **executor/registry pattern** and the **clean pipeline separation** between API and Worker — both are designed for extensibility and horizontal scale.
+The strongest foundation to build on is the **`storage.Provider` interface**, the **`RunTestCasesInIsolate` judge engine**, and the **clean pipeline separation** between API and Worker — all designed for extensibility and horizontal scale.

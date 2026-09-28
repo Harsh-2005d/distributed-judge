@@ -3,7 +3,7 @@ package executor
 import (
 	"context"
 	"fmt"
-	"hash/fnv"
+	"sync/atomic"
 
 	"github.com/go-gateway/internal/model"
 	"github.com/go-gateway/internal/sandbox"
@@ -60,8 +60,10 @@ func Run(ctx context.Context, job *model.Job) (model.Result, error) {
 	)
 }
 
-func getBoxID(id string) int {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(id))
-	return int(h.Sum32() % 999)
+var boxCounter uint32
+
+func getBoxID(_ string) int {
+	id := atomic.AddUint32(&boxCounter, 1)
+
+	return int((id-1)%999) + 1
 }

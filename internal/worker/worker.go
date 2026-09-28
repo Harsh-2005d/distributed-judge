@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
 
 	"github.com/go-gateway/internal/executor"
 	"github.com/go-gateway/internal/model"
@@ -13,31 +14,46 @@ import (
 )
 
 type Worker struct {
-	store *store.Store
-	queue *queue.Queue
+	store      *store.Store
+	queue      *queue.Queue
+	maxWorkers int
 }
 
-func New(s *store.Store, q *queue.Queue) *Worker {
-	return &Worker{store: s, queue: q}
+func New(s *store.Store, q *queue.Queue, maxw int) *Worker {
+	return &Worker{store: s, queue: q, maxWorkers: maxw}
 }
 
 func (w *Worker) Run(ctx context.Context) {
-	for {
-		job, err := w.queue.Pop(ctx)
+	var wg sync.WaitGroup
 
-		if err != nil {
-			if ctx.Err() != nil {
-				return
+	for i := 0; i < w.maxWorkers; i++ {
+		wg.Add(1)
+
+		go func() {
+			defer wg.Done()
+
+			for {
+				job, err := w.queue.Pop(ctx)
+
+				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
+
+					log.Printf("queue pop error: %v", err)
+					continue
+				}
+
+				if job == nil {
+					continue
+				}
+
+				w.process(ctx, job)
 			}
-			log.Printf("queue pop error: %v", err)
-			continue
-		}
-
-		if job == nil {
-			continue
-		}
-		go w.process(ctx, job)
+		}()
 	}
+
+	wg.Wait()
 }
 
 func (w *Worker) process(ctx context.Context, job *model.Job) {
@@ -46,7 +62,10 @@ func (w *Worker) process(ctx context.Context, job *model.Job) {
 		return
 	}
 
-	w.store.UpdateVerdict(ctx, id, "running", nil, nil, nil)
+	if err := w.store.UpdateVerdict(ctx, id, "running", nil, nil, nil); err != nil {
+		log.Printf("failed to mark submission %s as running: %v", id, err)
+		return
+	}
 
 	result, runErr := executor.Run(ctx, job)
 
@@ -97,17 +116,4 @@ func ptr(s string) *string {
 		return nil
 	}
 	return &s
-}
-
-func verdictFromResult(err error, exitCode int) string {
-	if err == context.DeadlineExceeded {
-		return "time_limit_exceeded"
-	}
-	if exitCode == 137 {
-		return "memory_limit_exceeded"
-	}
-	if err != nil {
-		return "runtime_error"
-	}
-	return "accepted"
 }

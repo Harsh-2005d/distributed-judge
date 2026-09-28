@@ -280,7 +280,7 @@ func RunTestCasesInIsolate(
 			"-M", metadataFile,
 			"--stderr-to-stdout",
 			"-t", fmt.Sprintf("%.3f", timeLimit),
-			"-w", fmt.Sprintf("%.3f", timeLimit+2.0),
+			"-w", fmt.Sprintf("%.3f", timeLimit+10.0),
 			"-m", strconv.Itoa(memoryLimitKB),
 			"--run",
 			"--",
