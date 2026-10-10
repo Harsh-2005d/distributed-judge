@@ -67,3 +67,13 @@ func (s *Store) UpdateVerdict(ctx context.Context, id uuid.UUID, status string, 
 	`, status, verdict, stdout, stderr, id)
 	return err
 }
+
+func (s *Store) ResetToQueued(ctx context.Context, id uuid.UUID) error {
+	_, err := s.db.Exec(ctx, `
+		UPDATE submissions
+		SET status = 'queued', updated_at = NOW()
+		WHERE id = $1
+	`, id)
+	return err
+}
+

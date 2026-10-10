@@ -124,7 +124,7 @@ def main():
 
     parser.add_argument(
         "--token",
-        default="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJjbGllbnRfaWQiOiJ0ZXN0LWlkIiwiZXhwIjoxNzkwNjAxMzM1fQ.wjVGDcLcaiBigF53eP4HOBksWU9rEpe41F_ruqvzXbg",
+        default="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJjbGllbnRfaWQiOiJ0ZXN0LWlkIiwiZXhwIjoxNzkwNjkyNjc3fQ.OYYHI_Glg2JiEg_s8qBLx3hfcYNeHvG3glPkjpxrJzQ",
         help="JWT token; defaults to TOKEN env var",
     )
 
@@ -137,7 +137,7 @@ def main():
     parser.add_argument(
         "--submit-workers",
         type=int,
-        default=30,
+        default=4,
         help="How many HTTP clients submit jobs concurrently",
     )
 

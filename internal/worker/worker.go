@@ -2,9 +2,11 @@ package worker
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/go-gateway/internal/executor"
 	"github.com/go-gateway/internal/model"
@@ -17,18 +19,25 @@ type Worker struct {
 	store      *store.Store
 	queue      *queue.Queue
 	maxWorkers int
+	workerId   int
 }
 
-func New(s *store.Store, q *queue.Queue, maxw int) *Worker {
-	return &Worker{store: s, queue: q, maxWorkers: maxw}
+func New(s *store.Store, q *queue.Queue, maxw int, workerId int) *Worker {
+	return &Worker{store: s, queue: q, maxWorkers: maxw, workerId: workerId}
 }
 
 func (w *Worker) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		w.startRecoveryLoop(ctx)
+	}()
+
 	for i := 0; i < w.maxWorkers; i++ {
 		wg.Add(1)
-
+		slotID := i
 		go func() {
 			defer wg.Done()
 
@@ -48,7 +57,7 @@ func (w *Worker) Run(ctx context.Context) {
 					continue
 				}
 
-				w.process(ctx, job)
+				w.process(ctx, job, slotID)
 			}
 		}()
 	}
@@ -56,7 +65,13 @@ func (w *Worker) Run(ctx context.Context) {
 	wg.Wait()
 }
 
-func (w *Worker) process(ctx context.Context, job *model.Job) {
+var boxCounter uint32
+
+func getBoxID(workerID, slotID, maxWorkers int) int {
+	return (workerID-1)*maxWorkers + slotID + 1
+}
+
+func (w *Worker) process(ctx context.Context, job *model.Job, slotID int) {
 	id, err := uuid.Parse(job.SubmissionID)
 	if err != nil {
 		return
@@ -66,8 +81,8 @@ func (w *Worker) process(ctx context.Context, job *model.Job) {
 		log.Printf("failed to mark submission %s as running: %v", id, err)
 		return
 	}
-
-	result, runErr := executor.Run(ctx, job)
+	boxId := getBoxID(w.workerId, slotID, w.maxWorkers)
+	result, runErr := executor.Run(ctx, job, boxId)
 
 	var status, msg string
 	if runErr != nil {
@@ -109,7 +124,67 @@ func (w *Worker) process(ctx context.Context, job *model.Job) {
 	}
 
 	w.store.UpdateVerdict(ctx, id, "completed", ptr(status), ptr(result.Stdout), ptr(msg))
+	w.queue.Finish(ctx, job)
 	log.Printf("submission %s → %s", id, status)
+}
+
+func (w *Worker) startRecoveryLoop(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			w.recoverStuckJobs(ctx)
+		}
+	}
+}
+
+func (w *Worker) recoverStuckJobs(ctx context.Context) {
+	items, err := w.queue.GetProcessingJobs(ctx)
+	if err != nil {
+		log.Printf("recovery: failed to get processing jobs: %v", err)
+		return
+	}
+
+	for _, item := range items {
+		var job model.Job
+		if err := json.Unmarshal([]byte(item), &job); err != nil {
+			log.Printf("recovery: failed to unmarshal job: %v", err)
+			continue
+		}
+
+		id, err := uuid.Parse(job.SubmissionID)
+		if err != nil {
+			continue
+		}
+
+		sub, err := w.store.GetSubmission(ctx, id)
+		if err != nil {
+			log.Printf("recovery: failed to get submission %s: %v", id, err)
+			continue
+		}
+
+		if sub.Status == "completed" {
+			w.queue.RemoveFromProcessing(ctx, item)
+			continue
+		}
+
+		if time.Since(sub.UpdatedAt) > 5*time.Minute {
+			log.Printf("recovery: requeuing stuck job %s", id)
+
+			if err := w.store.ResetToQueued(ctx, id); err != nil {
+				log.Printf("recovery: failed to reset status for %s: %v", id, err)
+				continue
+			}
+
+			if err := w.queue.Requeue(ctx, item); err != nil {
+				log.Printf("recovery: failed to requeue %s: %v", id, err)
+			}
+		}
+	}
 }
 func ptr(s string) *string {
 	if s == "" {

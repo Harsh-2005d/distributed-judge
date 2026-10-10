@@ -3,7 +3,6 @@ package executor
 import (
 	"context"
 	"fmt"
-	"sync/atomic"
 
 	"github.com/go-gateway/internal/model"
 	"github.com/go-gateway/internal/sandbox"
@@ -26,7 +25,7 @@ func SetProvider(p storage.Provider) {
 	provider = p
 }
 
-func Run(ctx context.Context, job *model.Job) (model.Result, error) {
+func Run(ctx context.Context, job *model.Job, boxId int) (model.Result, error) {
 	if provider == nil {
 		return model.Result{Verdict: "Internal Error"}, fmt.Errorf("no storage provider configured")
 	}
@@ -35,8 +34,6 @@ func Run(ctx context.Context, job *model.Job) (model.Result, error) {
 	if !ok {
 		return model.Result{}, fmt.Errorf("unsupported language: %s", job.Language)
 	}
-
-	boxID := getBoxID(job.SubmissionID)
 
 	testCases, err := provider.GetTestCases(ctx, job.TestCaseFileKey)
 	if err != nil {
@@ -49,7 +46,7 @@ func Run(ctx context.Context, job *model.Job) (model.Result, error) {
 
 	return sandbox.RunTestCasesInIsolate(
 		ctx,
-		boxID,
+		boxId,
 		lang.compileCmd,
 		lang.runCmd,
 		testCases,
@@ -58,12 +55,4 @@ func Run(ctx context.Context, job *model.Job) (model.Result, error) {
 		job.TimeLimit,
 		job.MemoryLimit,
 	)
-}
-
-var boxCounter uint32
-
-func getBoxID(_ string) int {
-	id := atomic.AddUint32(&boxCounter, 1)
-
-	return int((id-1)%999) + 1
 }

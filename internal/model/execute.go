@@ -23,6 +23,7 @@ type Job struct {
 	TimeLimit       float64 `json:"time_limit"`
 	MemoryLimit     int     `json:"memory_limit"`
 	TestCaseFileKey string  `json:"test_case_file_key"`
+	RawPayload      string  `json:"-"`
 }
 
 type Submission struct {

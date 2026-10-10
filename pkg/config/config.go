@@ -15,6 +15,7 @@ type Config struct {
 	S3BucketName   string
 	AWSRegion      string
 	MaxWorkers     int
+	WorkerId       int
 }
 
 func Load() *Config {
@@ -26,7 +27,8 @@ func Load() *Config {
 		StorageBackend: getEnv("STORAGE_BACKEND", "local"),
 		S3BucketName:   getEnv("S3_BUCKET_NAME", ""),
 		AWSRegion:      getEnv("AWS_REGION", "us-east-1"),
-		MaxWorkers:     getEnvInt("MAX_WORKERS", 8),
+		MaxWorkers:     getEnvInt("MAX_WORKERS", 4),
+		WorkerId:       getEnvInt("WORKER_ID", 1),
 	}
 	return cfg
 }

@@ -1,5 +1,5 @@
 services:
-  worker:
+  worker-1:
     build:
       context: ../
       dockerfile: Dockerfile.worker
@@ -22,8 +22,33 @@ services:
       STORAGE_BACKEND: local
       # Required only when STORAGE_BACKEND=s3:
       # S3_BUCKET_NAME: your-bucket-name
-      # AWS_REGION: us-east-1
-      # AWS credentials are picked up automatically from the environment
-      # or from an IAM role if running on EC2/ECS.
+      MAX_WORKERS: 2
+      WORKER_ID: 1
+    
+  worker-2:
+    build:
+      context: ../
+      dockerfile: Dockerfile.worker
+
+    command: go run ./cmd/worker
+
+    privileged: true
+    cgroup: host
+    network_mode: host
+
+    working_dir: /app
+
+    volumes:
+      - ../:/app
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    environment:
+      DATABASE_URL: postgres://wolverine:dahiya2809@localhost:5432/execution_service?sslmode=disable
+      REDIS_URL: redis://localhost:6379
+      # Storage backend: "local" (default) or "s3"
+      STORAGE_BACKEND: local
+      # Required only when STORAGE_BACKEND=s3:
+      # S3_BUCKET_NAME: your-bucket-name
+      MAX_WORKERS: 2
+      WORKER_ID: 2
 
     restart: unless-stopped

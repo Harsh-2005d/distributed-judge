@@ -11,6 +11,7 @@ import (
 )
 
 const SubmissionsKey = "submissions:queue"
+const SubmissionsProcessingKey = "submissions:processing"
 
 type Queue struct {
 	client *redis.Client
@@ -40,7 +41,7 @@ func (q *Queue) Push(ctx context.Context, job model.Job) error {
 }
 
 func (q *Queue) Pop(ctx context.Context) (*model.Job, error) {
-	res, err := q.client.BRPop(ctx, time.Second, SubmissionsKey).Result()
+	res, err := q.client.BLMove(ctx, SubmissionsKey, SubmissionsProcessingKey, "RIGHT", "LEFT", time.Second).Result()
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			return nil, nil
@@ -49,9 +50,30 @@ func (q *Queue) Pop(ctx context.Context) (*model.Job, error) {
 	}
 
 	var job model.Job
-	if err := json.Unmarshal([]byte(res[1]), &job); err != nil {
+	if err := json.Unmarshal([]byte(res), &job); err != nil {
 		return nil, err
 	}
+	job.RawPayload = res
 
 	return &job, nil
+}
+
+func (q *Queue) Finish(ctx context.Context, job *model.Job) error {
+	return q.RemoveFromProcessing(ctx, job.RawPayload)
+}
+
+func (q *Queue) GetProcessingJobs(ctx context.Context) ([]string, error) {
+	return q.client.LRange(ctx, SubmissionsProcessingKey, 0, -1).Result()
+}
+
+func (q *Queue) RemoveFromProcessing(ctx context.Context, payload string) error {
+	return q.client.LRem(ctx, SubmissionsProcessingKey, 1, payload).Err()
+}
+
+func (q *Queue) Requeue(ctx context.Context, payload string) error {
+	pipe := q.client.Pipeline()
+	pipe.LRem(ctx, SubmissionsProcessingKey, 1, payload)
+	pipe.LPush(ctx, SubmissionsKey, payload)
+	_, err := pipe.Exec(ctx)
+	return err
 }

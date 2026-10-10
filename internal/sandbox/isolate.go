@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,13 +30,47 @@ func RunInIsolate(
 	initCmd := exec.Command("isolate", "--cg", "-b", strconv.Itoa(boxID), "--init")
 	out, err := initCmd.CombinedOutput()
 	if err != nil {
-		return model.Result{}, fmt.Errorf("%w: %s", err, out)
+		log.Printf(
+			"ISOLATE INIT FAILED box=%d err=%v output=%s",
+			boxID,
+			err,
+			strings.TrimSpace(string(out)),
+		)
+
+		return model.Result{
+			Verdict: "Internal Error",
+		}, fmt.Errorf("%w: %s", err, out)
 	}
+	log.Printf("box=%d", boxID)
+	log.Printf(
+		"ISOLATE INIT OK box=%d workdir=%s",
+		boxID,
+		strings.TrimSpace(string(out)),
+	)
 
 	workDir := strings.TrimSpace(string(out))
 	fmt.Printf("DEBUG WORKDIR: %s\n", workDir)
 
-	defer exec.Command("isolate", "--cg", "-b", strconv.Itoa(boxID), "--cleanup").Run()
+	defer func() {
+		cleanup := exec.Command(
+			"isolate",
+			"--cg",
+			"-b",
+			strconv.Itoa(boxID),
+			"--cleanup",
+		)
+
+		out, err := cleanup.CombinedOutput()
+
+		if err != nil {
+			fmt.Printf(
+				"DEBUG CLEANUP FAILED box=%d err=%v output=%s\n",
+				boxID,
+				err,
+				string(out),
+			)
+		}
+	}()
 
 	boxDir := filepath.Join(workDir, "box")
 	fmt.Printf("DEBUG BOXDIR: %s\n", boxDir)
@@ -111,8 +146,13 @@ func RunInIsolate(
 		"-M", metadataFile,
 		"--stderr-to-stdout",
 		"-t", fmt.Sprintf("%.3f", timeLimit),
+		"-x", "1",
 		"-w", fmt.Sprintf("%.3f", timeLimit+2.0),
-		"-m", strconv.Itoa(memoryLimitKB),
+		"-k", strconv.Itoa(8192),
+		"-p", strconv.Itoa(1),
+		"--cg-timing",
+		"--cg-mem=" + strconv.Itoa(memoryLimitKB),
+		"-f", strconv.Itoa(1024 * 10),
 		"--run",
 		"--",
 	}, runCmd...)

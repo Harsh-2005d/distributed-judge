@@ -20,5 +20,5 @@ func NewRouter(cfg *config.Config, s *store.Store, q *queue.Queue) http.Handler 
 	mux.HandleFunc("POST /submissions", submitHandler.Submit)
 	mux.HandleFunc("GET /submissions/{id}", submitHandler.GetSubmission)
 
-	return middleware.JWTAuth(cfg.JWTSecret)(mux)
+	return middleware.RateLimit(middleware.JWTAuth(cfg.JWTSecret)(mux))
 }
